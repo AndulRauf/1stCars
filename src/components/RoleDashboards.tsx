@@ -53,6 +53,22 @@ import { getSavedCarsLocal, setSavedCarsLocal, loadSavedCarsFromDb, setSavedCarI
 
 const normMobile = (m: any) => String(m || "").replace(/\D/g, "").slice(-10);
 
+// Resolve a request or reject after `ms` so a stalled Supabase call can never
+// leave the dashboard's first-load overlay spinning forever.
+const withTimeout = async <T,>(p: PromiseLike<T>, ms = 12000): Promise<T> => {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(p),
+      new Promise<T>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error("Request timed out")), ms);
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+};
+
 const safeParseLocalArray = (key: string): any[] => {
   try {
     const raw = localStorage.getItem(key);
@@ -248,11 +264,19 @@ export function RoleDashboards({ currentUser, onLogout, onNavigateToInventory, o
   const reloadAllData = async () => {
     setIsLoading(true);
     try {
-      const { data: profs } = await supabase.from("profiles").select().order("created_at", { ascending: false });
-      const { data: insps } = await supabase.from("inspections").select();
-      const { data: offs } = await supabase.from("offers").select();
-      const { data: lds } = await supabase.from("sales_notifications").select();
-      const { data: crs } = await supabase.from("cars").select();
+      // Fetch in parallel (sequential round-trips made the overlay feel stuck).
+      const [profsRes, inspsRes, offsRes, ldsRes, crsRes] = await Promise.all([
+        withTimeout(supabase.from("profiles").select().order("created_at", { ascending: false })),
+        withTimeout(supabase.from("inspections").select()),
+        withTimeout(supabase.from("offers").select()),
+        withTimeout(supabase.from("sales_notifications").select()),
+        withTimeout(supabase.from("cars").select())
+      ]);
+      const profs = (profsRes as any)?.data;
+      const insps = (inspsRes as any)?.data;
+      const offs = (offsRes as any)?.data;
+      const lds = (ldsRes as any)?.data;
+      const crs = (crsRes as any)?.data;
 
       if (profs) setProfiles(profs);
       if (insps) setInspections(insps);
@@ -280,9 +304,9 @@ export function RoleDashboards({ currentUser, onLogout, onNavigateToInventory, o
       let tdList = safeParseLocalArray("1stcars_test_drives").filter(belongsToBuyer);
       let orderList = safeParseLocalArray("1stcars_orders").filter(belongsToBuyer);
 
-      if (isRealSupabase && currentUser?.id) {
+      if (isRealSupabase && currentUser?.id && currentUser.role === "Buyer") {
         try {
-          const dbSaved = await loadSavedCarsFromDb(currentUser.id);
+          const dbSaved = await withTimeout(loadSavedCarsFromDb(currentUser.id));
           if (dbSaved) {
             // The remote table is authoritative for a real buyer — it already
             // holds every car they liked while signed in, so merging the
@@ -300,10 +324,12 @@ export function RoleDashboards({ currentUser, onLogout, onNavigateToInventory, o
         // via profiles.mobile (see public/saved_cars.sql); if the policy is
         // not deployed yet the query errors and we keep the local cache.
         try {
-          const { data: dbLeads, error: leadsErr } = await supabase
-            .from("sales_notifications")
-            .select("*")
-            .order("created_at", { ascending: false });
+          const { data: dbLeads, error: leadsErr } = (await withTimeout(
+            supabase
+              .from("sales_notifications")
+              .select("*")
+              .order("created_at", { ascending: false }) as any
+          )) as { data: any; error: any };
           if (!leadsErr && Array.isArray(dbLeads)) {
             const mine = myMobile
               ? dbLeads.filter(
@@ -351,6 +377,18 @@ export function RoleDashboards({ currentUser, onLogout, onNavigateToInventory, o
       case "Admin": setActiveTab("overview"); break;
     }
   }, [currentUser]);
+
+  // Safety net: never let the first-load overlay trap the dashboard if a
+  // backend request stalls (poor mobile network / paused Supabase project).
+  // Panels render with whatever data arrived; AdminCMS keeps its own spinner.
+  React.useEffect(() => {
+    if (hasLoadedOnce) return;
+    const t = window.setTimeout(() => {
+      setIsLoading(false);
+      setHasLoadedOnce(true);
+    }, 15000);
+    return () => window.clearTimeout(t);
+  }, [hasLoadedOnce]);
 
   // Keep the seller's Dealer Offers Bids tab fresh without forcing a
   // full-dashboard reload — mirrors the auction tab's 30s poll (see
