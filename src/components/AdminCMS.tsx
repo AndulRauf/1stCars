@@ -49,7 +49,7 @@ const DEFAULT_SELL_CATALOG = catalogFromLegacy(defaultBrandData, defaultBrandLog
 // Every admin table read is wrapped with a timeout so one stalled Supabase
 // request (slow RLS policy, flaky mobile network, auth-lock contention) can
 // never leave the Reload Engine spinner stuck forever.
-const CMS_QUERY_TIMEOUT_MS = 12000;
+const CMS_QUERY_TIMEOUT_MS = 15000;
 
 async function cmsTimedQuery(
   table: string,
@@ -618,6 +618,8 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
 
   // UI States
   const [isLoading, setIsLoading] = React.useState(false);
+  // Guards the one-time automatic retry after a transient table-read timeout.
+  const cmsAutoRetryRef = React.useRef(false);
   // Count of Supabase table reads that errored on the last loadCMSData() run.
   // When > 0 the "Live Supabase" badge must NOT claim a healthy connection —
   // it flips to a blocked/error state so an empty dashboard is never mistaken
@@ -873,6 +875,18 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
               ? `Supabase blocked ${__cmsErrors.length} table read(s) (${tableList}): ${msg}. Your account's role is likely not set to Admin (or the RLS policy is missing).`
               : `Supabase error loading ${__cmsErrors.length} table(s) (${tableList}): ${msg}`
         );
+      }
+
+      // A single automatic retry for transient timeouts (poor mobile network /
+      // cold Supabase connection). Guarded so it can never loop.
+      if (
+        !cmsAutoRetryRef.current &&
+        __cmsErrors.some((e: any) => /timed out/i.test(String(e?.message || "")))
+      ) {
+        cmsAutoRetryRef.current = true;
+        window.setTimeout(() => {
+          void loadCMSData();
+        }, 2000);
       }
 
       const [
@@ -3034,7 +3048,7 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
                 className="inline-flex items-center gap-1.5 bg-rose-500/10 text-rose-600 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider"
                 title={`Supabase is configured but ${cmsLoadErrorCount} table read(s) failed (RLS denial, invalid/expired anon key, or paused project). The numbers below may be incomplete — see the error toast and browser console.`}
               >
-                <ShieldAlert className="h-3 w-3" /> Supabase reads blocked · {cmsLoadErrorCount} error{cmsLoadErrorCount === 1 ? "" : "s"}
+                <ShieldAlert className="h-3 w-3" /> Supabase read issue · {cmsLoadErrorCount} error{cmsLoadErrorCount === 1 ? "" : "s"}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 bg-amber-500/10 text-amber-600 border border-amber-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider" title="Supabase env vars are not set. Data is stored in THIS browser only and will NOT appear in the Supabase dashboard or on other devices.">
