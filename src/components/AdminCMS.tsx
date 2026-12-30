@@ -46,6 +46,38 @@ import {
 // Default sell-car catalog derived from the built-in brand database
 const DEFAULT_SELL_CATALOG = catalogFromLegacy(defaultBrandData, defaultBrandLogos, DEFAULT_POPULAR_SELL_BRANDS);
 
+// Every admin table read is wrapped with a timeout so one stalled Supabase
+// request (slow RLS policy, flaky mobile network, auth-lock contention) can
+// never leave the Reload Engine spinner stuck forever.
+const CMS_QUERY_TIMEOUT_MS = 12000;
+
+async function cmsTimedQuery(
+  table: string,
+  run: () => PromiseLike<any>
+): Promise<{ table: string; data: any; error: any }> {
+  let timer: number | undefined;
+  try {
+    const res: any = await Promise.race([
+      Promise.resolve(run()),
+      new Promise((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error(`Timed out after ${CMS_QUERY_TIMEOUT_MS / 1000}s reading "${table}"`)),
+          CMS_QUERY_TIMEOUT_MS
+        );
+      })
+    ]);
+    return { table, data: res?.data ?? null, error: res?.error ?? null };
+  } catch (err: any) {
+    return {
+      table,
+      data: null,
+      error: { message: err?.message || `Failed reading "${table}"` }
+    };
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
 // Allowed car status transitions — mirrors public/automation_phase2.sql
 // `car_status_flow`. The DB guard trigger `on_cars_status_change_guard`
 // rejects any other transition with "Invalid vehicle status transition",
@@ -786,54 +818,60 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
       // 1. Fetch tables from Supabase/Mock tables in parallel so "Reload
       //    Engine" doesn't take ~15s of sequential round-trips in live mode.
       const __cmsResults = await Promise.all([
-        supabase.from("cars").select(),
-        supabase.from("profiles").select().order("created_at", { ascending: false, nullsFirst: false }),
-        supabase.from("inspections").select().order("created_at", { ascending: false, nullsFirst: false }),
-        supabase.from("auctions").select(),
-        supabase.from("notifications").select(),
-        supabase.from("brands").select(),
-        supabase.from("pages").select(),
-        supabase.from("sales_notifications").select().order("created_at", { ascending: false }),
-        supabase.from("models").select(),
-        supabase.from("faq").select(),
-        supabase.from("testimonials").select(),
-        supabase.from("settings").select(),
-        supabase.from("dealers").select(),
-        supabase.from("cities").select(),
-        supabase.from("finance_partners").select(),
-        supabase.from("expenses").select(),
-        supabase.from("offers").select(),
-        supabase.from("sell_requests").select(),
-        supabase.from("inspection_reports").select(),
-        supabase.from("dealer_bids").select(),
-        supabase.from("park_sell").select(),
-        supabase.from("car_images").select(),
-        supabase.from("test_drives").select(),
-        supabase.from("purchases").select(),
-        supabase.from("crm_activities").select(),
-        supabase.from("auction_bids").select(),
-        supabase.from("career_applications").select(),
-        supabase.from("dealer_applications").select().order("created_at", { ascending: false })
+        cmsTimedQuery("cars", () => supabase.from("cars").select()),
+        cmsTimedQuery("profiles", () => supabase.from("profiles").select().order("created_at", { ascending: false, nullsFirst: false })),
+        cmsTimedQuery("inspections", () => supabase.from("inspections").select().order("created_at", { ascending: false, nullsFirst: false })),
+        cmsTimedQuery("auctions", () => supabase.from("auctions").select()),
+        cmsTimedQuery("notifications", () => supabase.from("notifications").select()),
+        cmsTimedQuery("brands", () => supabase.from("brands").select()),
+        cmsTimedQuery("pages", () => supabase.from("pages").select()),
+        cmsTimedQuery("sales_notifications", () => supabase.from("sales_notifications").select().order("created_at", { ascending: false })),
+        cmsTimedQuery("models", () => supabase.from("models").select()),
+        cmsTimedQuery("faq", () => supabase.from("faq").select()),
+        cmsTimedQuery("testimonials", () => supabase.from("testimonials").select()),
+        cmsTimedQuery("settings", () => supabase.from("settings").select()),
+        cmsTimedQuery("dealers", () => supabase.from("dealers").select()),
+        cmsTimedQuery("cities", () => supabase.from("cities").select()),
+        cmsTimedQuery("finance_partners", () => supabase.from("finance_partners").select()),
+        cmsTimedQuery("expenses", () => supabase.from("expenses").select()),
+        cmsTimedQuery("offers", () => supabase.from("offers").select()),
+        cmsTimedQuery("sell_requests", () => supabase.from("sell_requests").select()),
+        cmsTimedQuery("inspection_reports", () => supabase.from("inspection_reports").select()),
+        cmsTimedQuery("dealer_bids", () => supabase.from("dealer_bids").select()),
+        cmsTimedQuery("park_sell", () => supabase.from("park_sell").select()),
+        cmsTimedQuery("car_images", () => supabase.from("car_images").select()),
+        cmsTimedQuery("test_drives", () => supabase.from("test_drives").select()),
+        cmsTimedQuery("purchases", () => supabase.from("purchases").select()),
+        cmsTimedQuery("crm_activities", () => supabase.from("crm_activities").select()),
+        cmsTimedQuery("auction_bids", () => supabase.from("auction_bids").select()),
+        cmsTimedQuery("career_applications", () => supabase.from("career_applications").select()),
+        cmsTimedQuery("dealer_applications", () => supabase.from("dealer_applications").select().order("created_at", { ascending: false }))
       ]);
 
       // Surface Supabase errors that were previously swallowed. Each query
-      // resolves to { data, error }; a denied RLS read, an expired anon key,
-      // a paused project, or a missing table returns data:null + error and
-      // would silently leave every metric at 0. Log + toast the first error so
-      // the empty dashboard always has a visible, actionable reason.
+      // resolves to { table, data, error }; a denied RLS read, an expired key,
+      // a paused project, a missing table or a stalled request (timeout)
+      // returns data:null + error and would otherwise silently leave every
+      // metric at 0. Log + toast the failed tables so the empty dashboard
+      // always has a visible, actionable reason.
       const __cmsErrors = __cmsResults
-        .map((r: any) => r?.error)
-        .filter((e: any) => e);
+        .filter((r: any) => r?.error)
+        .map((r: any) => ({ ...(r.error || {}), table: r.table }));
       setCmsLoadErrorCount(__cmsErrors.length);
       if (__cmsErrors.length > 0) {
         console.error("[1stCars] loadCMSData Supabase errors:", __cmsErrors);
         const first = __cmsErrors[0];
         const msg = first?.message || "Unknown Supabase error";
+        const failedTables = Array.from(new Set(__cmsErrors.map((e: any) => String(e.table || "")))).filter(Boolean);
+        const tableList = failedTables.slice(0, 5).join(", ") + (failedTables.length > 5 ? ` +${failedTables.length - 5} more` : "");
+        const isTimeout = /timed out/i.test(String(msg));
         const isRls = /row-level security|violates row-level|permission denied|42501/i.test(String(msg));
         toast.error(
-          isRls
-            ? `Supabase blocked ${__cmsErrors.length} table read(s): ${msg}. Your account's role is likely not set to Admin (or the RLS policy is missing).`
-            : `Supabase error loading ${__cmsErrors.length} table(s): ${msg}`
+          isTimeout
+            ? `Supabase timed out reading: ${tableList}. Showing cached data — tap Reload Engine to retry.`
+            : isRls
+              ? `Supabase blocked ${__cmsErrors.length} table read(s) (${tableList}): ${msg}. Your account's role is likely not set to Admin (or the RLS policy is missing).`
+              : `Supabase error loading ${__cmsErrors.length} table(s) (${tableList}): ${msg}`
         );
       }
 
