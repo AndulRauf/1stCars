@@ -83,9 +83,9 @@ const CareersView = React.lazy(() => import("@/src/components/CareersView").then
 // Lightweight fallback shown while a lazily-loaded view chunk is downloading.
 function ViewLoader() {
   return (
-    <div className="min-h-[60vh] flex flex-col items-center justify-center gap-4">
-      <div className="h-10 w-10 rounded-full border-4 border-[#2E7D32]/20 border-t-[#2E7D32] animate-spin" />
-      <p className="text-xs font-black uppercase tracking-widest text-slate-400">Loading…</p>
+    <div className="min-h-[70vh] flex flex-col items-center justify-center gap-6">
+      <div className="h-20 w-20 rounded-full border-[6px] border-[#2E7D32]/20 border-t-[#2E7D32] animate-spin" />
+      <p className="text-xl font-black uppercase tracking-widest text-slate-500">Loading…</p>
     </div>
   );
 }
@@ -245,10 +245,15 @@ export default function App() {
     };
   }, []);
 
+  // True once the initial auth session has been resolved (or confirmed absent).
+  // Protected routes like /admin show the loader until then instead of flashing
+  // "Access Restricted" while the Supabase session is still restoring.
+  const [authReady, setAuthReady] = React.useState(false);
+
   React.useEffect(() => {
     // Listen to Supabase auth events (works with both mock and live Supabase clients)
     let disposed = false;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event: any, session: any) => {
+    const applySession = async (session: any) => {
       if (session?.user) {
         // Cast or shape the Supabase user object into the Profile interface
         const user = session.user;
@@ -309,10 +314,22 @@ export default function App() {
       } else {
         setCurrentUser(null);
       }
+      if (!disposed) setAuthReady(true);
+    };
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event: any, session: any) => {
+      void applySession(session);
     });
+
+    // Some clients don't emit INITIAL_SESSION — resolve the stored session once
+    // explicitly so the app never stays stuck on the auth loader.
+    const fallbackTimer = window.setTimeout(() => {
+      if (!disposed) setAuthReady(true);
+    }, 2500);
 
     return () => {
       disposed = true;
+      window.clearTimeout(fallbackTimer);
       subscription?.unsubscribe();
     };
   }, []);
@@ -1034,13 +1051,21 @@ export default function App() {
             }}
             onReloadAllData={loadSettingsAndCMSData}
           />
+        ) : !authReady ? (
+          <ViewLoader />
         ) : (
           <div className="min-h-[60vh] flex flex-col items-center justify-center p-8 text-center bg-white rounded-3xl max-w-md mx-auto border border-slate-100 my-12 shadow-sm">
             <Shield className="h-16 w-16 text-[#2E7D32] mb-4 animate-pulse" />
             <h3 className="text-2xl font-black text-slate-900">Access Restricted</h3>
             <p className="text-sm text-slate-500 mt-2 mb-6">
-              You must be signed in to access the private user & staff dashboards or Admin CMS.
+              You must be signed in with a staff account to access the private dashboards or Admin CMS.
             </p>
+            <Button
+              onClick={() => setAuthModal({ isOpen: true, mode: "login" })}
+              className="bg-[#2E7D32] hover:bg-[#25632a] text-white text-xs font-black uppercase tracking-wider h-11 px-6 rounded-xl"
+            >
+              Sign In
+            </Button>
           </div>
         )
       ) : currentView === "firstmark_certification" ? (

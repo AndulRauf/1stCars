@@ -17,8 +17,12 @@ import { supabase, isRealSupabase } from "@/src/lib/supabaseClient";
 import { notificationService, useNotifications } from "@/src/lib/notifications";
 import { auctionService, AuctionActor, AuctionRecord, AUCTION_OPEN_STATES } from "@/src/lib/auctions";
 import { calculateListingEmi } from "@/src/lib/finance";
-import { AdminCMS } from "./AdminCMS";
 import { LiveSystemAlertsHub } from "./LiveSystemAlertsHub";
+
+// The Admin CMS is a very large module (~6k lines) that only Admins ever render.
+// Loading it lazily keeps the RoleDashboards chunk small so buyer/seller/dealer
+// dashboards open fast on mobile instead of downloading the entire admin panel.
+const AdminCMS = React.lazy(() => import("./AdminCMS").then(m => ({ default: m.AdminCMS })));
 import { DealerAuctions } from "./auctions/DealerAuctions";
 import { SellerAuctions } from "./auctions/SellerAuctions";
 import { toast } from "@/src/lib/toast";
@@ -1774,11 +1778,20 @@ export function RoleDashboards({ currentUser, onLogout, onNavigateToInventory, o
                   ======================================================= */}
               
               {currentUser.role === "Admin" && (
-                <AdminCMS 
-                  currentUser={currentUser}
-                  onReloadAllData={reloadAllData} 
-                  onNavigateToInventory={onNavigateToInventory} 
-                />
+                <React.Suspense
+                  fallback={
+                    <div className="py-20 flex flex-col items-center justify-center gap-4">
+                      <div className="h-14 w-14 rounded-full border-4 border-[#2E7D32]/20 border-t-[#2E7D32] animate-spin" />
+                      <p className="text-sm font-black uppercase tracking-widest text-slate-500">Loading Admin CMS…</p>
+                    </div>
+                  }
+                >
+                  <AdminCMS 
+                    currentUser={currentUser}
+                    onReloadAllData={reloadAllData} 
+                    onNavigateToInventory={onNavigateToInventory} 
+                  />
+                </React.Suspense>
               )}
 
             </div>
