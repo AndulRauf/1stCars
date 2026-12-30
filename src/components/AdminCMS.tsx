@@ -78,6 +78,33 @@ async function cmsTimedQuery(
   }
 }
 
+// Runs the admin table reads with bounded concurrency (firing all ~28 at once
+// saturated slow mobile connections and caused random timeouts) and retries a
+// timed-out table once before reporting it as failed.
+const CMS_QUERY_CONCURRENCY = 6;
+
+async function cmsReadAll(
+  reads: Array<{ table: string; run: () => PromiseLike<any> }>
+): Promise<Array<{ table: string; data: any; error: any }>> {
+  const results: Array<{ table: string; data: any; error: any }> = new Array(reads.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < reads.length) {
+      const index = cursor++;
+      const read = reads[index];
+      let res = await cmsTimedQuery(read.table, read.run);
+      if (res.error && /timed out/i.test(String(res.error?.message || ""))) {
+        res = await cmsTimedQuery(read.table, read.run);
+      }
+      results[index] = res;
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(CMS_QUERY_CONCURRENCY, reads.length) }, () => worker())
+  );
+  return results;
+}
+
 // Allowed car status transitions — mirrors public/automation_phase2.sql
 // `car_status_flow`. The DB guard trigger `on_cars_status_change_guard`
 // rejects any other transition with "Invalid vehicle status transition",
@@ -618,8 +645,8 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
 
   // UI States
   const [isLoading, setIsLoading] = React.useState(false);
-  // Guards the one-time automatic retry after a transient table-read timeout.
-  const cmsAutoRetryRef = React.useRef(false);
+  // Names of tables whose last read failed, shown in the status badge tooltip.
+  const [cmsLoadErrorDetails, setCmsLoadErrorDetails] = React.useState<string[]>([]);
   // Count of Supabase table reads that errored on the last loadCMSData() run.
   // When > 0 the "Live Supabase" badge must NOT claim a healthy connection —
   // it flips to a blocked/error state so an empty dashboard is never mistaken
@@ -817,37 +844,37 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
   const loadCMSData = async () => {
     setIsLoading(true);
     try {
-      // 1. Fetch tables from Supabase/Mock tables in parallel so "Reload
-      //    Engine" doesn't take ~15s of sequential round-trips in live mode.
-      const __cmsResults = await Promise.all([
-        cmsTimedQuery("cars", () => supabase.from("cars").select()),
-        cmsTimedQuery("profiles", () => supabase.from("profiles").select().order("created_at", { ascending: false, nullsFirst: false })),
-        cmsTimedQuery("inspections", () => supabase.from("inspections").select().order("created_at", { ascending: false, nullsFirst: false })),
-        cmsTimedQuery("auctions", () => supabase.from("auctions").select()),
-        cmsTimedQuery("notifications", () => supabase.from("notifications").select()),
-        cmsTimedQuery("brands", () => supabase.from("brands").select()),
-        cmsTimedQuery("pages", () => supabase.from("pages").select()),
-        cmsTimedQuery("sales_notifications", () => supabase.from("sales_notifications").select().order("created_at", { ascending: false })),
-        cmsTimedQuery("models", () => supabase.from("models").select()),
-        cmsTimedQuery("faq", () => supabase.from("faq").select()),
-        cmsTimedQuery("testimonials", () => supabase.from("testimonials").select()),
-        cmsTimedQuery("settings", () => supabase.from("settings").select()),
-        cmsTimedQuery("dealers", () => supabase.from("dealers").select()),
-        cmsTimedQuery("cities", () => supabase.from("cities").select()),
-        cmsTimedQuery("finance_partners", () => supabase.from("finance_partners").select()),
-        cmsTimedQuery("expenses", () => supabase.from("expenses").select()),
-        cmsTimedQuery("offers", () => supabase.from("offers").select()),
-        cmsTimedQuery("sell_requests", () => supabase.from("sell_requests").select()),
-        cmsTimedQuery("inspection_reports", () => supabase.from("inspection_reports").select()),
-        cmsTimedQuery("dealer_bids", () => supabase.from("dealer_bids").select()),
-        cmsTimedQuery("park_sell", () => supabase.from("park_sell").select()),
-        cmsTimedQuery("car_images", () => supabase.from("car_images").select()),
-        cmsTimedQuery("test_drives", () => supabase.from("test_drives").select()),
-        cmsTimedQuery("purchases", () => supabase.from("purchases").select()),
-        cmsTimedQuery("crm_activities", () => supabase.from("crm_activities").select()),
-        cmsTimedQuery("auction_bids", () => supabase.from("auction_bids").select()),
-        cmsTimedQuery("career_applications", () => supabase.from("career_applications").select()),
-        cmsTimedQuery("dealer_applications", () => supabase.from("dealer_applications").select().order("created_at", { ascending: false }))
+      // 1. Fetch tables from Supabase/Mock tables with bounded concurrency so
+      //    "Reload Engine" stays fast without flooding slow mobile links.
+      const __cmsResults = await cmsReadAll([
+        { table: "cars", run: () => supabase.from("cars").select() },
+        { table: "profiles", run: () => supabase.from("profiles").select().order("created_at", { ascending: false, nullsFirst: false }) },
+        { table: "inspections", run: () => supabase.from("inspections").select().order("created_at", { ascending: false, nullsFirst: false }) },
+        { table: "auctions", run: () => supabase.from("auctions").select() },
+        { table: "notifications", run: () => supabase.from("notifications").select() },
+        { table: "brands", run: () => supabase.from("brands").select() },
+        { table: "pages", run: () => supabase.from("pages").select() },
+        { table: "sales_notifications", run: () => supabase.from("sales_notifications").select().order("created_at", { ascending: false }) },
+        { table: "models", run: () => supabase.from("models").select() },
+        { table: "faq", run: () => supabase.from("faq").select() },
+        { table: "testimonials", run: () => supabase.from("testimonials").select() },
+        { table: "settings", run: () => supabase.from("settings").select() },
+        { table: "dealers", run: () => supabase.from("dealers").select() },
+        { table: "cities", run: () => supabase.from("cities").select() },
+        { table: "finance_partners", run: () => supabase.from("finance_partners").select() },
+        { table: "expenses", run: () => supabase.from("expenses").select() },
+        { table: "offers", run: () => supabase.from("offers").select() },
+        { table: "sell_requests", run: () => supabase.from("sell_requests").select() },
+        { table: "inspection_reports", run: () => supabase.from("inspection_reports").select() },
+        { table: "dealer_bids", run: () => supabase.from("dealer_bids").select() },
+        { table: "park_sell", run: () => supabase.from("park_sell").select() },
+        { table: "car_images", run: () => supabase.from("car_images").select() },
+        { table: "test_drives", run: () => supabase.from("test_drives").select() },
+        { table: "purchases", run: () => supabase.from("purchases").select() },
+        { table: "crm_activities", run: () => supabase.from("crm_activities").select() },
+        { table: "auction_bids", run: () => supabase.from("auction_bids").select() },
+        { table: "career_applications", run: () => supabase.from("career_applications").select() },
+        { table: "dealer_applications", run: () => supabase.from("dealer_applications").select().order("created_at", { ascending: false }) }
       ]);
 
       // Surface Supabase errors that were previously swallowed. Each query
@@ -877,17 +904,9 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
         );
       }
 
-      // A single automatic retry for transient timeouts (poor mobile network /
-      // cold Supabase connection). Guarded so it can never loop.
-      if (
-        !cmsAutoRetryRef.current &&
-        __cmsErrors.some((e: any) => /timed out/i.test(String(e?.message || "")))
-      ) {
-        cmsAutoRetryRef.current = true;
-        window.setTimeout(() => {
-          void loadCMSData();
-        }, 2000);
-      }
+      setCmsLoadErrorDetails(
+        Array.from(new Set(__cmsErrors.map((e: any) => String(e.table || "")))).filter(Boolean)
+      );
 
       const [
         { data: cData },
@@ -3046,7 +3065,7 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
             ) : isRealSupabase && cmsLoadErrorCount > 0 ? (
               <span
                 className="inline-flex items-center gap-1.5 bg-rose-500/10 text-rose-600 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider"
-                title={`Supabase is configured but ${cmsLoadErrorCount} table read(s) failed (RLS denial, invalid/expired anon key, or paused project). The numbers below may be incomplete — see the error toast and browser console.`}
+                title={`Supabase is configured but ${cmsLoadErrorCount} table read(s) failed (RLS denial, invalid/expired anon key, or paused project). The numbers below may be incomplete — see the error toast and browser console.${cmsLoadErrorDetails.length ? ` Failed tables: ${cmsLoadErrorDetails.join(", ")}.` : ""}`}
               >
                 <ShieldAlert className="h-3 w-3" /> Supabase read issue · {cmsLoadErrorCount} error{cmsLoadErrorCount === 1 ? "" : "s"}
               </span>
