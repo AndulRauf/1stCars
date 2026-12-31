@@ -576,8 +576,6 @@ export default function App() {
   const [selectedBudget, setSelectedBudget] = React.useState(0);
 
   // Lead capture / Book inspection states
-  const [conciergeName, setConciergeName] = React.useState("");
-  const [conciergeMobile, setConciergeMobile] = React.useState("");
 
   // Valuation Calculator states
   const [calcBrand, setCalcBrand] = React.useState("");
@@ -717,32 +715,6 @@ export default function App() {
     setCalcError("");
     setCalcEstimatedValue(estimateCarValue(calcBrand, yearNum, mileageNum));
     triggerToast(`Instant valuation compiled for your ${calcBrand}!`);
-  };
-
-  // Concierge call-back lead — persisted to sales_notifications so it reaches
-  // the Sales Associate dashboard instead of being silently dropped.
-  const handleConciergeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!conciergeName.trim() || !conciergeMobile.trim()) {
-      triggerToast("Please enter your name and mobile number.", "error");
-      return;
-    }
-    try {
-      const { error } = await supabase.from("sales_notifications").insert({
-        name: conciergeName.trim(),
-        mobile: conciergeMobile.trim().replace(/\D/g, "").slice(-10),
-        type: "call_back",
-        status: "pending",
-        notes: "Homepage concierge call-back request",
-        city: selectedCity
-      });
-      if (error) throw error;
-      setConciergeName("");
-      setConciergeMobile("");
-      triggerToast("Concierge call-back request received! Specialist will contact you within 10 minutes.");
-    } catch (err: any) {
-      triggerToast("Could not save your request. Please call us at +91 8866377722.", "error");
-    }
   };
 
   // Filter listings
@@ -1324,64 +1296,7 @@ export default function App() {
         </div>
       </Section>
 
-      {/* 7. CTA SECTION */}
-      <Section id="contact-section" bg="dark" className="relative py-10 md:py-14 bg-linear-to-b from-slate-900 to-slate-950 overflow-hidden">
-        <div className="absolute top-0 left-0 w-full h-full bg-[#2E7D32]/5 pointer-events-none" />
-        <div className="absolute -top-24 -right-24 w-96 h-96 bg-[#2E7D32]/10 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 text-center space-y-5">
-          
-          <div className="space-y-4 max-w-2xl mx-auto">
-            <Badge variant="premium" className="bg-[#2E7D32] text-white border-none shadow-md shadow-[#2E7D32]/25">
-              {websiteSettings.ctaBadgeText || "REQUEST ACCESS NOW"}
-            </Badge>
-            <h2 className="font-sans text-3xl md:text-5xl font-black tracking-tighter text-white leading-none">
-              {websiteSettings.ctaHeadingText || "Ready to Drive Your Certified Vehicle?"}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-400 font-semibold max-w-lg mx-auto leading-relaxed">
-              {websiteSettings.ctaSubheadingText || "Contact our Surat sell car hub to request a home evaluation, or to register for rare car arrivals."}
-            </p>
-          </div>
-
-          <div className="bg-white/5 border border-white/10 backdrop-blur-md rounded-3xl p-6 md:p-8 max-w-2xl mx-auto text-left">
-            <h3 className="text-xs font-black text-[#2E7D32] uppercase tracking-widest mb-4 text-center">
-              Concierge Call-Back Request
-            </h3>
-            
-            <form 
-              onSubmit={handleConciergeSubmit} 
-              className="grid grid-cols-1 sm:grid-cols-3 gap-3"
-            >
-              <input 
-                type="text" 
-                placeholder="Full Name" 
-                value={conciergeName}
-                onChange={(e) => setConciergeName(e.target.value)}
-                className="bg-white/10 border border-white/10 text-white text-xs font-bold px-4 py-3 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#2E7D32] focus:bg-white/20"
-                required
-              />
-              <input 
-                type="tel" 
-                placeholder="Mobile Number" 
-                value={conciergeMobile}
-                onChange={(e) => setConciergeMobile(e.target.value)}
-                className="bg-white/10 border border-white/10 text-white text-xs font-bold px-4 py-3 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-[#2E7D32] focus:bg-white/20"
-                required
-              />
-              <Button type="submit" className="bg-[#2E7D32] hover:bg-[#25632a] text-white font-extrabold text-xs tracking-wider uppercase py-3 rounded-xl shadow-lg shadow-[#2E7D32]/20">
-                Call Me Back
-              </Button>
-            </form>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-6 pt-4 text-xs font-extrabold text-slate-300">
-            <span className="flex items-center"><CheckCircle className="h-4.5 w-4.5 text-[#2E7D32] mr-2 shrink-0" /> Zero Obligations</span>
-            <span className="flex items-center"><CheckCircle className="h-4.5 w-4.5 text-[#2E7D32] mr-2 shrink-0" /> No High-pressure Sales</span>
-            <span className="flex items-center"><CheckCircle className="h-4.5 w-4.5 text-[#2E7D32] mr-2 shrink-0" /> Fast RTO transfer assistance</span>
-          </div>
-
-        </div>
-      </Section>
         </>
       )}
       </React.Suspense>
