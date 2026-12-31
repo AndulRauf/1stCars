@@ -30,7 +30,6 @@ import {
   loadSellCatalogFromSupabase, SellCatalog
 } from "@/src/lib/sellFormData";
 import { CITIES_DATA } from "@/src/data/cars";
-import { RegLookupStep } from "@/src/components/RegLookupStep";
 import type { VehicleDetails } from "@/src/lib/vehicleLookup";
 
 interface SellCarViewProps {
@@ -711,7 +710,7 @@ export function SellCarView({ onNavigateToDashboard, onBackToHome, onNavigateToS
   }, []);
 
   // Stepper state - Step 0 = registration lookup (optional), Steps 1..8 = existing Brand-first flow.
-  const [wizardStep, setWizardStep] = React.useState<number>(0);
+  const [wizardStep, setWizardStep] = React.useState<number>(1);
   const [formStep, setFormStep] = React.useState<"form" | "success">("form");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [createdRequest, setCreatedRequest] = React.useState<any>(null);
@@ -1347,7 +1346,6 @@ const [email, setEmail] = React.useState("");
                 {/* Stepper Navigation Pills with horizontal scrolling */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-3 -mx-2 px-2 scrollbar-none mb-4">
                   {[
-                    { step: 0, label: selectedRegNumber ? `✓ ${selectedRegNumber}` : "Registration" },
                     { step: 1, label: selectedBrand ? `✓ ${selectedBrand}` : "Brand" },
                     { step: 2, label: selectedModel ? `? ${selectedModel}` : "Model" },
                     { step: 3, label: mobile ? `? ${maskMobile(mobile)}` : "Mobile" },
@@ -1383,30 +1381,15 @@ const [email, setEmail] = React.useState("");
                 <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mb-7">
                   <div 
                     className="h-full bg-[#2E7D32] transition-all duration-300 ease-out"
-                    style={{ width: `${(wizardStep / 8) * 100}%` }}
+                    style={{ width: `${((wizardStep - 1) / 7) * 100}%` }}
                   />
                 </div>
-
-                {/* STEP 0: REGISTRATION LOOKUP (optional, never blocks manual entry) */}
-                {wizardStep === 0 && (
-                  <RegLookupStep onPrefill={handleLookupPrefill} onManual={handleLookupManual} />
-                )}
 
                 {/* STEP 1: SELECT BRAND */}
                 {wizardStep === 1 && (
                   <div className="space-y-6">
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => setWizardStep(0)}
-                        className="flex items-center gap-1 text-slate-500 hover:text-slate-800 transition-colors text-sm mb-2"
-                      >
-                        <ArrowLeft className="h-4 w-4" /> Back to registration
-                      </button>
-                      <h3 className="text-lg font-black text-slate-900 tracking-tight leading-snug">Which brand is your car?</h3>
-                      <p className="text-xs sm:text-sm text-slate-400 font-medium mt-0.5">Pick your car brand to get started</p>
-                    </div>
-
+                    <h3 className="text-lg font-black text-slate-900 tracking-tight leading-snug">Which brand is your car?</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 font-medium mt-0.5">Pick your car brand to get started</p>
                     {/* Search field */}
                     <div className="relative">
                       <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
