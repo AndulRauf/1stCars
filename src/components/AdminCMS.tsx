@@ -884,7 +884,7 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
         { table: "crm_activities", run: () => supabase.from("crm_activities").select() },
         { table: "auction_bids", run: () => supabase.from("auction_bids").select() },
         { table: "career_applications", run: () => supabase.from("career_applications").select() },
-        { table: "dealer_applications", run: () => supabase.from("dealer_applications").select().order("created_at", { ascending: false }) }
+        { table: "dealer_applications", run: () => supabase.from("dealer_applications").select() }
       ]);
 
       // Surface Supabase errors that were previously swallowed. Each query
