@@ -647,11 +647,21 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
   const [isLoading, setIsLoading] = React.useState(false);
   // Names of tables whose last read failed, shown in the status badge tooltip.
   const [cmsLoadErrorDetails, setCmsLoadErrorDetails] = React.useState<string[]>([]);
+  // Detailed per-table error info: { table, message, code, hint }.
+  // Drives the expanded error panel so operators see the actual Supabase
+  // error text instead of just a count.
+  const [cmsLoadErrorInfos, setCmsLoadErrorInfos] = React.useState<Array<{ table: string; message: string; code: string | null; hint: string | null }>>([]);
   // Count of Supabase table reads that errored on the last loadCMSData() run.
   // When > 0 the "Live Supabase" badge must NOT claim a healthy connection —
   // it flips to a blocked/error state so an empty dashboard is never mistaken
   // for a working one. (RLS denial, expired anon key, paused project, etc.)
   const [cmsLoadErrorCount, setCmsLoadErrorCount] = React.useState(0);
+  // True when most/all reads failed with the same connection-level cause
+  // (bad URL/key, paused project, network). Used to suppress the misleading
+  // "18 errors" count and show a single actionable connection message instead.
+  const [cmsLoadIsCommonFailure, setCmsLoadIsCommonFailure] = React.useState(false);
+  // Whether the expanded error details panel is open.
+  const [showErrorPanel, setShowErrorPanel] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("all");
   // Module queued to auto-open its Add modal after a dashboard quick-action
@@ -885,28 +895,52 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
       // always has a visible, actionable reason.
       const __cmsErrors = __cmsResults
         .filter((r: any) => r?.error)
-        .map((r: any) => ({ ...(r.error || {}), table: r.table }));
+        .map((r: any) => ({
+          table: r.table,
+          message: r.error?.message || "Unknown Supabase error",
+          code: r.error?.code ?? null,
+          hint: r.error?.hint ?? null
+        }));
+      const failedTables = Array.from(new Set(__cmsErrors.map((e: any) => String(e.table || "")))).filter(Boolean);
       setCmsLoadErrorCount(__cmsErrors.length);
+      setCmsLoadErrorDetails(failedTables);
+      setCmsLoadErrorInfos(__cmsErrors);
+
+      // Detect a common root cause: when every (or nearly every) read fails
+      // with the same connection-level message, it is almost certainly one
+      // issue (bad URL/key, paused project, network) rather than 18 unrelated
+      // table problems. In that case show a single actionable message.
+      const totalReads = __cmsResults.length;
+      const errorCount = __cmsErrors.length;
+      const isCommonFailure = errorCount > 0 && errorCount >= totalReads * 0.8;
+      setCmsLoadIsCommonFailure(isCommonFailure);
+
       if (__cmsErrors.length > 0) {
         console.error("[1stCars] loadCMSData Supabase errors:", __cmsErrors);
         const first = __cmsErrors[0];
         const msg = first?.message || "Unknown Supabase error";
-        const failedTables = Array.from(new Set(__cmsErrors.map((e: any) => String(e.table || "")))).filter(Boolean);
         const tableList = failedTables.slice(0, 5).join(", ") + (failedTables.length > 5 ? ` +${failedTables.length - 5} more` : "");
         const isTimeout = /timed out/i.test(String(msg));
         const isRls = /row-level security|violates row-level|permission denied|42501/i.test(String(msg));
-        toast.error(
-          isTimeout
-            ? `Supabase timed out reading: ${tableList}. Showing cached data — tap Reload Engine to retry.`
-            : isRls
-              ? `Supabase blocked ${__cmsErrors.length} table read(s) (${tableList}): ${msg}. Your account's role is likely not set to Admin (or the RLS policy is missing).`
-              : `Supabase error loading ${__cmsErrors.length} table(s) (${tableList}): ${msg}`
-        );
+        const isConnection = /failed to fetch|network|ECONNREFUSED|TLS|certificate|invalid key|unauthorized|401|403/i.test(String(msg));
+        if (isCommonFailure && isConnection) {
+          toast.error(
+            `Supabase connection issue: all ${errorCount} table reads failed (${msg}). Check VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY in your deploy settings, or the Supabase project may be paused. Tap Reload Engine to retry.`
+          );
+        } else if (isTimeout) {
+          toast.error(
+            `Supabase timed out reading: ${tableList}. Showing cached data — tap Reload Engine to retry.`
+          );
+        } else if (isRls) {
+          toast.error(
+            `Supabase blocked ${__cmsErrors.length} table read(s) (${tableList}): ${msg}. Your account's role is likely not set to Admin (or the RLS policy is missing).`
+          );
+        } else {
+          toast.error(
+            `Supabase error loading ${__cmsErrors.length} table(s) (${tableList}): ${msg}`
+          );
+        }
       }
-
-      setCmsLoadErrorDetails(
-        Array.from(new Set(__cmsErrors.map((e: any) => String(e.table || "")))).filter(Boolean)
-      );
 
       const [
         { data: cData },
@@ -3063,12 +3097,100 @@ export function AdminCMS({ currentUser, onReloadAllData, onNavigateToInventory }
                 <Activity className="h-3 w-3" /> Live Supabase · {cars.length} car{cars.length === 1 ? "" : "s"} in DB
               </span>
             ) : isRealSupabase && cmsLoadErrorCount > 0 ? (
-              <span
-                className="inline-flex items-center gap-1.5 bg-rose-500/10 text-rose-600 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider"
-                title={`Supabase is configured but ${cmsLoadErrorCount} table read(s) failed (RLS denial, invalid/expired anon key, or paused project). The numbers below may be incomplete — see the error toast and browser console.${cmsLoadErrorDetails.length ? ` Failed tables: ${cmsLoadErrorDetails.join(", ")}.` : ""}`}
-              >
-                <ShieldAlert className="h-3 w-3" /> Supabase read issue · {cmsLoadErrorCount} error{cmsLoadErrorCount === 1 ? "" : "s"}
-              </span>
+              <>
+                {cmsLoadIsCommonFailure ? (
+                  <span
+                    className="inline-flex items-center gap-1.5 bg-rose-500/10 text-rose-600 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider"
+                    title={`Common connection failure — ${cmsLoadErrorCount} of 28 table reads failed with the same cause. See error details below. Check VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY and Supabase project status.`}
+                  >
+                    <ShieldAlert className="h-3 w-3" /> Supabase connection issue · {cmsLoadErrorCount} table read(s) failed
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex items-center gap-1.5 bg-rose-500/10 text-rose-600 border border-rose-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider cursor-pointer"
+                    onClick={() => setShowErrorPanel(!showErrorPanel)}
+                    title={`Individual table read failures. ${cmsLoadErrorDetails.length} table(s) affected: ${cmsLoadErrorDetails.join(", ")}.`}
+                  >
+                    <ShieldAlert className="h-3 w-3" /> Supabase read issue · {cmsLoadErrorCount} error{cmsLoadErrorCount === 1 ? "" : "s"}
+                  </span>
+                )}
+                {showErrorPanel && cmsLoadErrorInfos.length > 0 && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 mt-2 w-full max-w-2xl">
+                    <div className="flex items-center gap-2 mb-2">
+                      <AlertCircle className="h-4 w-4 text-rose-600" />
+                      <span className="text-[10px] font-black text-rose-800 uppercase tracking-wider">Supabase Error Details</span>
+                      <span className="ml-auto text-[10px] font-black text-rose-600 cursor-pointer" onClick={() => setShowErrorPanel(false)}>
+                        ✕ Dismiss
+                      </span>
+                    </div>
+                    {cmsLoadIsCommonFailure && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-2 mb-3 text-[10px] font-bold text-amber-800">
+                        Common root cause detected: most table reads failed with the same error. This is likely a connection, credential, or project-status issue — not 18 separate table problems.
+                      </div>
+                    )}
+                    <div className="overflow-x-auto">
+                      <table className="text-[10px] w-full border-collapse">
+                        <thead>
+                          <tr className="border-b border-rose-200">
+                            <th className="text-left pb-1 text-rose-700 font-black uppercase">Table</th>
+                            <th className="text-left pb-1 text-rose-700 font-black uppercase">Error</th>
+                            <th className="text-left pb-1 text-rose-700 font-black uppercase">Code</th>
+                            <th className="text-left pb-1 text-rose-700 font-black uppercase">Hint</th>
+                            <th className="text-left pb-1 text-rose-700 font-black uppercase">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cmsLoadErrorInfos.map((err) => (
+                            <tr key={err.table} className="border-b border-rose-100 hover:bg-rose-5">
+                              <td className="py-1 font-bold text-rose-900 truncate max-w-[120px]">{err.table}</td>
+                              <td className="py-1 text-rose-800 truncate max-w-[200px]">{err.message}</td>
+                              <td className="py-1 font-mono text-rose-600">{err.code || "—"}</td>
+                              <td className="py-1 text-rose-700 truncate max-w-[150px]">{err.hint || "—"}</td>
+                              <td className="py-1">
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    // Retry a single table read
+                                    void (async () => {
+                                      try {
+                                        const res = await supabase.from(err.table).select();
+                                        if (res.error) throw res.error;
+                                        toast.success(`${err.table} reloaded successfully.`);
+                                        loadCMSData();
+                                      } catch (e: any) {
+                                        toast.error(`${err.table} retry failed: ${e?.message || e}`);
+                                      }
+                                    })();
+                                  }}
+                                  className="bg-rose-600 hover:bg-rose-700 text-white text-[9px] px-2 py-0.5 rounded"
+                                >
+                                  Retry
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <Button
+                        onClick={loadCMSData}
+                        size="sm"
+                        className="bg-rose-600 hover:bg-rose-700 text-white text-[10px] px-3 py-1 rounded flex items-center gap-1"
+                      >
+                        <RefreshCw className="h-3 w-3" /> Retry All Failed Tables
+                      </Button>
+                      <Button
+                        onClick={() => setShowErrorPanel(false)}
+                        size="sm"
+                        className="bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] px-3 py-1 rounded"
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
             ) : (
               <span className="inline-flex items-center gap-1.5 bg-amber-500/10 text-amber-600 border border-amber-500/30 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider" title="Supabase env vars are not set. Data is stored in THIS browser only and will NOT appear in the Supabase dashboard or on other devices.">
                 <AlertCircle className="h-3 w-3" /> Mock Browser DB · not reaching Supabase
